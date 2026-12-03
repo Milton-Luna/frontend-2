@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { type Dispatch, type SetStateAction, useCallback, useEffect, useState } from 'react';
 import { LuBadgeCheck, LuCircleCheck, LuCircleX, LuHeadset, LuMegaphone, LuPlay, LuUserX } from 'react-icons/lu';
 import { type AgenciaCatalogo, describirFila, servicioParaAgencia } from '../api/catalogo';
-import { ErrorApi } from '../api/http';
+import { ErrorApi, mensajeDeError } from '../api/http';
 import { Turno, turnosApi } from '../api/turnos';
 import { useCatalogo } from '../api/useCatalogo';
 import { useSesion } from '../auth/sesion';
@@ -46,6 +46,32 @@ function useAtajoLlamar(llamar: () => void, disponible: boolean) {
   }, [llamar, disponible]);
 }
 
+/**
+ * El servidor sabe qué turno tiene este funcionario llamado o en atención: se recupera al recargar o
+ * volver a la pantalla, y el siguiente llamado sale de esa misma fila. Sin esto, tras recargar no
+ * podría llamar a nadie (el backend responde TURNO_EN_VENTANILLA) ni terminar el turno abierto.
+ */
+function useRecuperarVentanilla(
+  setActual: Dispatch<SetStateAction<Turno | null>>,
+  setServicioId: (id: string) => void,
+  setMensaje: (mensaje: string) => void,
+) {
+  useEffect(() => {
+    let vigente = true;
+    turnosApi
+      .enVentanilla()
+      .then((abierto) => {
+        if (!vigente || !abierto) return;
+        setActual((previo) => previo ?? abierto);
+        setServicioId(abierto.servicioId);
+      })
+      .catch((err: unknown) => vigente && setMensaje(mensajeDeError(err)));
+    return () => {
+      vigente = false;
+    };
+  }, [setActual, setServicioId, setMensaje]);
+}
+
 function descripcionAtencion(agencia: AgenciaCatalogo | undefined, cargando: boolean): string {
   if (agencia) return agencia.nombre;
   return cargando ? 'Cargando agencia…' : 'Agencia sin asignar';
@@ -67,10 +93,14 @@ export function PanelFuncionario() {
       setActual(resultado);
     } catch (err) {
       setMensaje(err instanceof ErrorApi ? err.problema.detail ?? err.message : 'No se pudo completar la acción');
+      // El turno pudo cambiar sin esta pantalla (venció, lo cerró el sistema o sigue abierto): se relee.
+      await turnosApi.enVentanilla().then(setActual, () => undefined);
     } finally {
       setAccion(null);
     }
   }, []);
+
+  useRecuperarVentanilla(setActual, setServicioId, setMensaje);
 
   const llamar = useCallback(() => void ejecutar('llamar', () => turnosApi.llamarSiguiente(agenciaId, servicioId)), [ejecutar, agenciaId, servicioId]);
   useAtajoLlamar(llamar, !accion && Boolean(servicioId));
